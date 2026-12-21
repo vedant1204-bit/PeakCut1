@@ -58,7 +58,11 @@ Set the `PEAKCUT_SMTP_*` lines and `PEAKCUT_MAIL_FROM` to send password-reset an
 SMTP service. On a public site also set `PEAKCUT_VERIFY_EMAIL=1`, so people confirm their address before clipping.
 Without SMTP on an HTTPS site, no reset emails can be sent.
 
-## Oracle Cloud Always Free VM (personal, best-effort free option)
+## Oracle Cloud Always Free VM (not suitable if you require no card)
+
+Oracle requires credit/debit-card details for Free Tier account identity verification, so this option does not meet
+a strict no-card requirement. See Oracle's [Free Tier FAQ](https://www.oracle.com/cloud/free/faq/). The VM resources
+may be Always Free eligible, but account signup is not cardless; availability and uptime are also not guaranteed.
 
 PeakCut is a long-running Docker app, so deploy the existing Compose stack on a VM rather than as a serverless
 function. On Oracle Cloud, select only resources explicitly marked Always Free eligible in the console. The
