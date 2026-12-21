@@ -380,11 +380,16 @@ def render_one(job, clip, words):
             _piece_again(job, clip)
         off = clip.get("src_offset", 0.0)
         src = Path(clip["src"]) if clip.get("src") else Path(job["source_path"])
+        fetched_source = cloud.fetch(src)
+        if not src.is_file():
+            raise RuntimeError("The source media is unavailable locally and in cloud storage.")
         if not clip.get("src"):
             clip["end"] = min(clip["end"], job["duration"])
         local = dict(clip, start=clip["start"] - off, end=clip["end"] - off, hook=roman.to_roman(clip.get("hook") or ""))
         near = _caption_words(job, clip, words, off) if clip.get("captions", True) else []
         out = render.render_clip(src, d / "clips", clip["id"], local, near, job["width"], job["height"])
+        if fetched_source:
+            cloud.drop_local(src)
         cloud.push(d / "clips" / out["file"], d / "clips" / out["cover"])     # online storage, if set up: frees the disk
         clip.update(out, status="done", version=clip.get("version", 0) + 1, error=None)
         post = {k: clip[k] for k in ("title", "description", "hashtags", "hook", "start", "end", "score")}
@@ -787,6 +792,11 @@ def _run_job(job):
                  "note": "The AI was unavailable, so clips were picked by loudness only." if clips and not model else ""}
     stage = "Done" if clips else "Done, but nothing clip-worthy was found"
     _set(job, status="done", stage=stage, progress=1.0, took=round(time.time() - t0))
+    if config.SOURCE_RETENTION_DAYS:
+        job["source_expires_at"] = time.time() + config.SOURCE_RETENTION_DAYS * 86400
+        save(job)
+    if cloud.enabled():
+        cloud.push_job_media(d)
     try:
         from . import notices
         name = job.get("title") or job["source"].get("name") or "your video"
@@ -847,6 +857,40 @@ def _pick_up_after_restart():
             save(j)
 
 
+def _expire_sources_once():
+    """Remove original inputs and per-clip source fragments after their seven-day retention period."""
+    now = time.time()
+    for job in all_jobs():
+        if job.get("status") != "done" or job.get("source_cleaned") or now < float(job.get("source_expires_at") or float("inf")):
+            continue
+        root = Path(job["dir"]).resolve()
+        targets = {str(job.get("source_path") or ""), str((job.get("source") or {}).get("path") or "")}
+        targets.update(str(c.get("src") or "") for c in job.get("clips", []))
+        for raw in targets - {""}:
+            p = Path(raw)
+            try:
+                p.resolve().relative_to(root)
+            except (OSError, ValueError):
+                continue   # never remove a path outside this job's own directory
+            cloud.remove(p)
+            p.unlink(missing_ok=True)
+        job["source_path"] = None
+        job["source"]["path"] = ""
+        for clip in job.get("clips", []):
+            clip.pop("src", None)
+        job["source_cleaned"] = True
+        save(job)
+
+
+def _retention_loop():
+    while True:
+        try:
+            _expire_sources_once()
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+        time.sleep(3600)
+
+
 def start():
     load.start()
     load_all()
@@ -855,3 +899,4 @@ def start():
         threading.Thread(target=_worker, daemon=True).start()
     threading.Thread(target=_worker, args=(True,), daemon=True).start()   # re-making a single clip never waits behind whole videos
     threading.Thread(target=_live_worker, daemon=True).start()
+    threading.Thread(target=_retention_loop, daemon=True, name="source-retention").start()

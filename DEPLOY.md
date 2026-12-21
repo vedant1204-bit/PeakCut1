@@ -58,10 +58,62 @@ Set the `PEAKCUT_SMTP_*` lines and `PEAKCUT_MAIL_FROM` to send password-reset an
 SMTP service. On a public site also set `PEAKCUT_VERIFY_EMAIL=1`, so people confirm their address before clipping.
 Without SMTP on an HTTPS site, no reset emails can be sent.
 
+## Oracle Cloud Always Free VM (personal, best-effort free option)
+
+PeakCut is a long-running Docker app, so deploy the existing Compose stack on a VM rather than as a serverless
+function. On Oracle Cloud, select only resources explicitly marked Always Free eligible in the console. The
+Always Free Ampere A1 allowance is ARM-based; the pinned Sherpa ONNX package used for local transcription publishes
+an ARM64 Python 3.11 wheel, but the full image still needs to be built and tested on the chosen VM before relying on
+it. Choose a home region with capacity. Free capacity can be unavailable and provider terms can change; Oracle may
+reclaim qualifying idle compute, so this is not guaranteed uptime.
+
+1. Create an OCI account yourself, then create an Always Free eligible Ampere VM, with enough boot-volume space
+   for Docker, the speech model, and PeakCut's data. Do not select resources that are not marked Always Free.
+2. Add inbound rules for TCP 80 and 443 to the VM's security list/network security group; restrict SSH (TCP 22) to
+   your own IP where practical. Keep PostgreSQL's port private; Compose does not publish it publicly.
+3. Install Docker Engine and the Compose plugin using Oracle's instructions for that VM's operating system. Clone
+   PeakCut, create `.env`, and apply the environment settings below. Use a public HTTPS domain pointing at the VM;
+   YouTube/Instagram OAuth and Instagram media retrieval need stable public HTTPS URLs.
+4. Set `COMPOSE_PROFILES=own-https`, `PEAKCUT_DOMAIN`, `PEAKCUT_ACCOUNTS=1`, `PEAKCUT_MAX_USER_GB=10`,
+   `PEAKCUT_SOURCE_RETENTION_DAYS=7`, and a strong `POSTGRES_PASSWORD`. Set your chosen AI provider/key in the
+   private `.env` or PeakCut AI settings. Start with `docker compose up -d --build`.
+5. Sign up through the HTTPS site, then grant your account admin on the VM using the command in the main setup
+   steps. Configure the YouTube and Instagram OAuth apps and connect both accounts in PeakCut.
+
+The Compose `data` and `pgdata` named volumes are stored on the VM's remote persistent disk, not on your personal
+computer. Keep the VM and both volumes; deleting the VM or its storage can delete your data. A 10 GB per-user quota
+is an application limit, not a hard VM-volume limit. Test upload, clipping, and scheduled posting before relying on
+automation. This option can target $0 compute only while the selected resources remain within Always Free allowances;
+a domain, any out-of-tier resources, and AI-provider usage may still cost money.
+
+## Personal deployment: S3-compatible media storage and retention
+
+PeakCut can offload completed-job media to an S3-compatible bucket. Set `PEAKCUT_S3_BUCKET`,
+`PEAKCUT_S3_ENDPOINT`, `PEAKCUT_S3_ACCESS_KEY`, and `PEAKCUT_S3_SECRET_KEY` in `.env`; set the region and
+addressing style if your provider requires them. Set `PEAKCUT_S3_MAX_GB=10` for a nominal 10 GB budget.
+PeakCut uploads media only when the bucket has enough room; if it cannot verify capacity or an upload fails, it
+keeps that file on the server disk and writes a warning to the app log. The bucket should be dedicated to PeakCut,
+with list, read, write, and delete access. Keep your bucket private; PeakCut uses short-lived signed links where
+needed.
+
+Set `PEAKCUT_MAX_USER_GB=10` and `PEAKCUT_SOURCE_RETENTION_DAYS=7` for the requested personal-use budget and
+retention policy. PeakCut then removes source videos and clip source fragments seven days after successful processing.
+With S3 storage enabled, completed media is offloaded to the bucket and expired sources are deleted there too;
+without S3, all files stay on the remote server's persistent `/data` volume (not on your personal computer).
+Finished clips and covers are kept until you delete the corresponding video or clip. This does not remove posts
+from Instagram or YouTube. Processing still needs temporary local disk on the online server. PostgreSQL stays in
+the separate `pgdata` volume. For an 8–10 GB media budget, use the app limit and monitor server volume usage; the
+server volume also contains metadata, the model and working files.
+
+A bucket quota is an application-side estimate based on listing bucket objects, not a hard provider-enforced quota.
+Use a dedicated bucket and, if available, configure a provider-side cap too. The free status and permanence of any
+provider tier are not guaranteed; confirm current storage, egress, and request limits with that provider before
+relying on it for unattended posting.
+
 ## Good to know
 
-- **Data**: everything lives in two Docker volumes, `pgdata` (accounts, AI usage) and `data` (videos, clips).
-  Back both up. `docker compose exec db pg_dump -U peakcut peakcut > backup.sql` dumps the database.
+- **Data**: by default, accounts and AI usage are in the `pgdata` Docker volume; small job metadata, the model,
+  and working files use `data`. Back up both, and the object-storage bucket. `docker compose exec db pg_dump -U peakcut peakcut > backup.sql` dumps the database.
 - **Capacity**: `PEAKCUT_JOB_WORKERS` is how many videos are processed at once; `PEAKCUT_MAX_LIVE` is how many live
   streams are recorded at once. Raise them only as far as the CPU allows.
 - **One server only**: jobs and live recordings run inside the app process. Do not start a second copy of the app

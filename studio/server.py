@@ -601,8 +601,14 @@ _lookups = threading.BoundedSemaphore(8)   # link and channel previews running a
 _disk: dict = {}
 
 
-def _quota():
-    """Each account has a fixed amount of disk space. Measured at most once a minute."""
+def _quota(incoming_bytes: int = 0):
+    """Check local scratch space, per-account use, and the configured remote-media budget."""
+    if cloud.enabled():
+        remote = cloud.used_bytes()
+        if remote < 0:
+            raise HTTPException(503, "PeakCut can't check cloud storage right now. Try again when the storage service is available.")
+        if remote >= cloud.max_bytes() or remote + max(0, int(incoming_bytes or 0)) > cloud.max_bytes():
+            raise HTTPException(507, "Cloud storage is at its configured limit. Delete older videos or clips, or increase the storage budget.")
     if load.disk_full():
         from . import storage
         raise HTTPException(507, storage.full_message())
@@ -830,6 +836,7 @@ def upload_start(body: dict = Body(...)):
         raise HTTPException(400, "Bad file size.")
     if size > config.MAX_UPLOAD_MB * 1024 * 1024:
         raise HTTPException(413, f"That file is too big. The limit is {config.MAX_UPLOAD_MB} MB.")
+    _quota(size)
     if _disk.get(ctx.uid(), (0, 0))[1] + size > config.MAX_USER_GB * 1e9:
         raise HTTPException(507, "There isn't room for this file in your storage. Delete some older videos to make room.")
     creator = str(body.get("creator") or "")

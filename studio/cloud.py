@@ -42,20 +42,68 @@ def key_for(path) -> str:
     return Path(path).resolve().relative_to(config.DATA_DIR.resolve()).as_posix()
 
 
+def max_bytes() -> int:
+    """Configured durable-media budget. Defaults to 10 GB when object storage is enabled."""
+    try:
+        return max(0, int(float(config.env("PEAKCUT_S3_MAX_GB", "10")) * 1_000_000_000))
+    except (TypeError, ValueError):
+        return 10_000_000_000
+
+
+def used_bytes() -> int:
+    """Current bucket usage in bytes. Includes all keys in this PeakCut bucket."""
+    if not enabled():
+        return 0
+    total = 0
+    try:
+        for page in _client().get_paginator("list_objects_v2").paginate(Bucket=_bucket()):
+            total += sum(int(obj.get("Size", 0)) for obj in page.get("Contents", []))
+    except Exception as e:  # noqa: BLE001
+        log.warning("could not measure cloud storage usage: %s", e)
+        return -1
+    return total
+
+
+def _store(p: Path, remove_local: bool = True) -> bool:
+    if not p.is_file():
+        return False
+    try:
+        size = p.stat().st_size
+        used = used_bytes()
+        limit = max_bytes()
+        if used < 0:
+            return False
+        # Replacements do not consume additional durable capacity.
+        if used + size > limit and not exists_remote(p):
+            log.warning("cloud storage limit reached; keeping %s locally", p.name)
+            return False
+        mime = {".mp4": "video/mp4", ".jpg": "image/jpeg", ".png": "image/png"}.get(p.suffix.lower(), "application/octet-stream")
+        _client().upload_file(str(p), _bucket(), key_for(p), ExtraArgs={"ContentType": mime})
+        if remove_local:
+            p.unlink(missing_ok=True)
+        return True
+    except Exception as e:  # noqa: BLE001
+        log.warning("could not upload %s, keeping it on disk: %s", p.name, e)
+        return False
+
+
 def push(*paths) -> None:
-    """Upload each file that exists, then delete the local copy. If an upload fails the local file is kept."""
+    """Upload files, then delete local copies only after successful upload."""
     if not enabled():
         return
     for p in paths:
-        p = Path(p)
-        if not p.is_file():
-            continue
-        try:
-            _client().upload_file(str(p), _bucket(), key_for(p),
-                                  ExtraArgs={"ContentType": "video/mp4" if p.suffix == ".mp4" else "image/jpeg"})
-            p.unlink(missing_ok=True)
-        except Exception as e:  # noqa: BLE001
-            log.warning("could not upload %s, keeping it on disk: %s", p.name, e)
+        _store(Path(p))
+
+
+def push_job_media(folder) -> None:
+    """Move durable media artifacts for a finished job to the bucket, retaining small job metadata locally."""
+    if not enabled():
+        return
+    root = Path(folder)
+    media_ext = {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".ts", ".flv", ".wav", ".mp3", ".m4a", ".aac"}
+    for p in root.rglob("*"):
+        if p.is_file() and p.suffix.lower() in media_ext:
+            _store(p)
 
 
 def exists_remote(path) -> bool:

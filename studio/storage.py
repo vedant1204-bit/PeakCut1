@@ -73,8 +73,12 @@ def info(local: bool) -> dict:
         free, total = u.free / 1e9, u.total / 1e9
     except OSError:
         free, total = 0.0, 0.0
+    from . import cloud
+    remote_used = cloud.used_bytes() if cloud.enabled() else 0
     return {"path": str(config.DATA_DIR.resolve()), "drive": drive_of(config.DATA_DIR), "free_gb": round(free, 1),
             "total_gb": round(total, 1), "used_gb": round(used_bytes() / 1e9, 2), "min_free_gb": load.MIN_FREE_DISK_GB,
+            "cloud_enabled": cloud.enabled(), "cloud_used_gb": round(max(0, remote_used) / 1e9, 2),
+            "cloud_limit_gb": round(cloud.max_bytes() / 1e9, 2), "cloud_full": remote_used < 0 or remote_used >= cloud.max_bytes(),
             "full": free < load.MIN_FREE_DISK_GB, "fixed": config.DATA_FROM == "env", "pending": pending(),
             # opening a folder or showing a "choose folder" window only makes sense on the computer PeakCut runs on
             "local": bool(local)}
